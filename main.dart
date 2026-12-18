@@ -16,7 +16,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   static const ch = MethodChannel('recover');
   String info = 'Pendrive / card reader OTG se lagao, phir Connect dabao';
-  int p = 0, jpg = 0, png = 0;
+  int p = 0, jpg = 0, png = 0, mb = 0, err = 0, totalMb = 0;
   bool connected = false, busy = false, scanned = false;
 
   @override
@@ -29,6 +29,8 @@ class _HomeState extends State<Home> {
           p = a['p'];
           jpg = a['jpg'];
           png = a['png'];
+          mb = a['mb'];
+          err = a['err'];
           info = 'Scan ho raha hai... $p%';
         } else if (c.method == 'scanDone') {
           busy = false;
@@ -37,6 +39,14 @@ class _HomeState extends State<Home> {
           png = a['png'];
           p = 100;
           info = 'Scan complete: $jpg JPG, $png PNG mili';
+        } else if (c.method == 'stopped') {
+          busy = false;
+          if (a['reconnect'] == true) {
+            connected = false;
+            info = 'Stop ho gaya. Dobara Connect dabao';
+          } else {
+            info = 'Stop ho gaya';
+          }
         } else if (c.method == 'saved') {
           info = 'Save ho rahi hain: ${a['n']}/${a['t']}';
         } else if (c.method == 'done') {
@@ -52,6 +62,7 @@ class _HomeState extends State<Home> {
       final r = await ch.invokeMethod('connect');
       final gb = (r['blocks'] * r['bs'] / 1e9).toStringAsFixed(1);
       setState(() {
+        totalMb = (r['blocks'] * r['bs'] / 1048576).round();
         connected = true;
         info = 'Connected: $gb GB drive. Ab Scan dabao';
       });
@@ -67,6 +78,8 @@ class _HomeState extends State<Home> {
       p = 0;
       jpg = 0;
       png = 0;
+      mb = 0;
+      err = 0;
     });
     await ch.invokeMethod('scan');
   }
@@ -90,6 +103,7 @@ class _HomeState extends State<Home> {
             LinearProgressIndicator(value: p / 100),
             const SizedBox(height: 8),
             Text('JPG: $jpg    PNG: $png'),
+            Text('Position: $mb / $totalMb MB    Read errors: $err'),
             const SizedBox(height: 24),
             FilledButton(
                 onPressed: busy ? null : connect, child: const Text('1. Connect')),
@@ -99,11 +113,16 @@ class _HomeState extends State<Home> {
                 child: const Text('2. Scan')),
             const SizedBox(height: 10),
             FilledButton(
-                onPressed: (scanned && !busy) ? save : null,
+                onPressed: (scanned && connected && !busy) ? save : null,
                 child: const Text('3. Save All')),
             const SizedBox(height: 10),
             OutlinedButton(
-                onPressed: busy ? () => ch.invokeMethod('stop') : null,
+                onPressed: busy
+                    ? () {
+                        ch.invokeMethod('stop');
+                        setState(() => info = 'Stop ho raha hai... 5 sec ruko');
+                      }
+                    : null,
                 child: const Text('Stop')),
             const Spacer(),
             const Text(
