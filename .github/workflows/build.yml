@@ -1,0 +1,33 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Project banao
+        run: |
+          flutter create --project-name data_recover --org com.recover --platforms android tmp_app
+          cp main.dart tmp_app/lib/main.dart
+          cp AndroidManifest.xml tmp_app/android/app/src/main/AndroidManifest.xml
+          mkdir -p tmp_app/android/app/src/main/kotlin/com/recover/data_recover
+          cp MainActivity.kt tmp_app/android/app/src/main/kotlin/com/recover/data_recover/MainActivity.kt
+      - name: APK banao
+        working-directory: tmp_app
+        run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-recover-apk
+          path: tmp_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          
