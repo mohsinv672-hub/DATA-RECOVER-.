@@ -28,10 +28,12 @@ class MainActivity : FlutterActivity() {
     private var inEp: UsbEndpoint? = null
     private var outEp: UsbEndpoint? = null
     private var tag = 1
+    private var ifId = 0
     private var bs = 512
     private var total = 0L
     private val found = ArrayList<LongArray>()
     @Volatile private var cancel = false
+    @Volatile private var working = false
     private var pending: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(fe: FlutterEngine) {
@@ -43,8 +45,23 @@ class MainActivity : FlutterActivity() {
                 "connect" -> connect(res)
                 "scan" -> { scan(); res.success(null) }
                 "save" -> { save(); res.success(null) }
-                "stop" -> { cancel = true; res.success(null) }
+                "stop" -> { hardStop(); res.success(null) }
                 else -> res.notImplemented()
+            }
+        }
+    }
+
+    private fun hardStop() {
+        cancel = true
+        thread {
+            var w = 0
+            while (working && w < 40) { Thread.sleep(100); w++ }
+            if (working) {
+                try { conn?.close() } catch (e: Exception) {}
+                conn = null
+                ui("stopped", mapOf("reconnect" to true))
+            } else {
+                ui("stopped", mapOf("reconnect" to false))
             }
         }
     }
@@ -91,6 +108,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         c.claimInterface(itf, true)
+        ifId = itf.id
         for (i in 0 until itf.endpointCount) {
             val e = itf.getEndpoint(i)
             if (e.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
@@ -130,21 +148,22 @@ class MainActivity : FlutterActivity() {
         w.put(0.toByte())
         w.put(cb.size.toByte())
         w.put(cb)
-        if (c.bulkTransfer(o, w.array(), 31, 5000) != 31) return false
+        if (c.bulkTransfer(o, w.array(), 31, 3000) != 31) return false
         var off = 0
         while (off < data.size) {
             val n = minOf(16384, data.size - off)
-            val r = c.bulkTransfer(i, data, off, n, 10000)
+            val r = c.bulkTransfer(i, data, off, n, 5000)
             if (r <= 0) return false
             off += r
         }
         val s = ByteArray(13)
-        if (c.bulkTransfer(i, s, 13, 5000) != 13) return false
+        if (c.bulkTransfer(i, s, 13, 3000) != 13) return false
         return s[12].toInt() == 0
     }
 
     private fun fix() {
         val c = conn ?: return
+        c.controlTransfer(0x21, 0xFF, 0, ifId, null, 0, 1000)
         inEp?.let { c.controlTransfer(0x02, 0x01, 0, it.address, null, 0, 1000) }
         outEp?.let { c.controlTransfer(0x02, 0x01, 0, it.address, null, 0, 1000) }
     }
@@ -172,30 +191,58 @@ class MainActivity : FlutterActivity() {
     private fun scan() {
         cancel = false
         found.clear()
+        working = true
         thread {
             val spc = 262144 / bs
+            val piece = maxOf(1, 32768 / bs)
+            val skip = (32L * 1024 * 1024) / bs
             var lba = 0L
-            var tick = 0
             var jpg = 0
             var png = 0
+            var errors = 0
+            var consec = 0
+            var last = 0L
             while (lba < total && !cancel) {
                 val cnt = minOf(spc.toLong(), total - lba).toInt()
                 val b = ByteArray(cnt * bs)
-                if (read(lba, cnt, b)) {
-                    for (i in 0 until cnt) {
-                        val t = sig(b, i * bs)
-                        if (t > 0) {
-                            found.add(longArrayOf(lba + i, t.toLong()))
-                            if (t == 1) jpg++ else png++
+                var allBad = false
+                if (!read(lba, cnt, b)) {
+                    errors++
+                    var good = 0
+                    var s = 0
+                    while (s < cnt && !cancel) {
+                        val c = minOf(piece, cnt - s)
+                        val t = ByteArray(c * bs)
+                        if (read(lba + s, c, t)) {
+                            System.arraycopy(t, 0, b, s * bs, c * bs)
+                            good++
                         }
+                        s += c
+                    }
+                    allBad = good == 0
+                }
+                if (allBad) consec++ else consec = 0
+                for (i in 0 until cnt) {
+                    val t = sig(b, i * bs)
+                    if (t > 0) {
+                        found.add(longArrayOf(lba + i, t.toLong()))
+                        if (t == 1) jpg++ else png++
                     }
                 }
                 lba += cnt
-                tick++
-                if (tick % 8 == 0) {
-                    ui("progress", mapOf("p" to (lba * 100 / total).toInt(), "jpg" to jpg, "png" to png))
+                if (consec >= 3) {
+                    lba += skip
+                    consec = 0
+                    errors++
+                }
+                val now = System.currentTimeMillis()
+                if (now - last > 700) {
+                    last = now
+                    ui("progress", mapOf("p" to (lba * 100 / total).toInt(), "mb" to (lba * bs / 1048576).toInt(),
+                        "err" to errors, "jpg" to jpg, "png" to png))
                 }
             }
+            working = false
             ui("scanDone", mapOf("jpg" to jpg, "png" to png))
         }
     }
@@ -260,6 +307,7 @@ class MainActivity : FlutterActivity() {
 
     private fun save() {
         cancel = false
+        working = true
         thread {
             var ok = 0
             val maxSec = ((20L * 1024 * 1024) / bs).toInt()
@@ -275,6 +323,7 @@ class MainActivity : FlutterActivity() {
                 ok++
                 if (k % 3 == 0) ui("saved", mapOf("n" to ok, "t" to found.size))
             }
+            working = false
             ui("done", ok)
         }
     }
